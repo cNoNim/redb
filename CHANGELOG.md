@@ -1,6 +1,7 @@
 # redb - Changelog
 
 ## 5.0.2 - 2026-XX-XX
+* Avoid serializing keys and values twice in `Table::insert()`.
 * Improve performance of opening a database that was not shut down cleanly, and of
   `check_integrity()`.
 * Improve performance of repair and `check_integrity()` for databases with persistent savepoints.
