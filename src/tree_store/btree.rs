@@ -351,6 +351,26 @@ fn merge_freed_pages(freed_pages: &Mutex<Vec<PageNumber>>, freed: &mut Vec<PageN
     }
 }
 
+pub(crate) struct EncodedKey<'a, K: Key + 'static> {
+    bytes: K::AsBytes<'a>,
+    #[cfg(feature = "logging")]
+    original: &'a dyn core::fmt::Debug,
+}
+
+impl<'a, K: Key + 'static> EncodedKey<'a, K> {
+    pub(crate) fn new<'k: 'a>(key: &'a K::SelfType<'k>) -> Self {
+        Self {
+            bytes: K::as_bytes(key),
+            #[cfg(feature = "logging")]
+            original: key,
+        }
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
+}
+
 pub(crate) struct BtreeMut<K: Key + 'static, V: Value + 'static> {
     page_allocator: PageAllocator,
     transaction_guard: Arc<TransactionGuard>,
@@ -450,16 +470,23 @@ impl<K: Key + 'static, V: Value + 'static> BtreeMut<K, V> {
         key: &K::SelfType<'_>,
         value: &V::SelfType<'_>,
     ) -> Result<Option<AccessGuard<'_, V>>> {
+        self.insert_encoded_key(&EncodedKey::new(key), value)
+    }
+
+    pub(crate) fn insert_encoded_key(
+        &mut self,
+        key: &EncodedKey<K>,
+        value: &V::SelfType<'_>,
+    ) -> Result<Option<AccessGuard<'_, V>>> {
         let value_bytes = V::as_bytes(value);
-        let key_bytes = K::as_bytes(key);
         let value_bytes = value_bytes.as_ref();
-        let key_bytes = key_bytes.as_ref();
+        let key_bytes = key.as_bytes();
         check_entry_lengths::<K, V>(key_bytes.len(), value_bytes.len())?;
         #[cfg(feature = "logging")]
         trace!(
             "Btree(root={:?}): Inserting {:?} with value of length {}",
             &self.root,
-            key,
+            key.original,
             value_bytes.len()
         );
         let mut operation: MutateHelper<'_, '_, K, V> = MutateHelper::new(
@@ -587,6 +614,13 @@ impl<K: Key + 'static, V: Value + 'static> BtreeMut<K, V> {
 
     pub(crate) fn get(&self, key: &K::SelfType<'_>) -> Result<Option<AccessGuard<'_, V>>> {
         self.read_tree()?.get(key)
+    }
+
+    pub(crate) fn get_encoded_key(
+        &self,
+        key: &EncodedKey<K>,
+    ) -> Result<Option<AccessGuard<'_, V>>> {
+        self.read_tree()?.get_with_key_bytes(|| key.as_bytes())
     }
 
     pub(crate) fn get_mut(
@@ -1191,8 +1225,15 @@ impl<K: Key, V: Value> Btree<K, V> {
     }
 
     pub(crate) fn get(&self, key: &K::SelfType<'_>) -> Result<Option<AccessGuard<'static, V>>> {
+        self.get_with_key_bytes(|| K::as_bytes(key))
+    }
+
+    fn get_with_key_bytes<B: AsRef<[u8]>>(
+        &self,
+        key_bytes: impl FnOnce() -> B,
+    ) -> Result<Option<AccessGuard<'static, V>>> {
         if let Some(ref root_page) = self.cached_root {
-            self.get_helper(root_page, K::as_bytes(key).as_ref())
+            self.get_helper(root_page, key_bytes().as_ref())
         } else {
             Ok(None)
         }
